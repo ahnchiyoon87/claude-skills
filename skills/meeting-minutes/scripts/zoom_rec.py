@@ -10,9 +10,11 @@
   zoom_rec.py list <YYYY-MM-DD>                          그날 녹화 목록(제목 · 시작 · 파일 종류)
   zoom_rec.py get <YYYY-MM-DD> <저장 폴더> [--topic 상시]  제목에 --topic이 든 녹화 하나의
       mp4 · m4a · 받아쓰기(vtt)를 <날짜>_<topic>.mp4/.m4a/.vtt 로 받고 크기를 목록 값과 대조한다.
+      같은 제목 녹화가 그날 여럿이면 --at(기본 17:30 전후, 한국 시각)에 시작한 것 하나만 고른다.
       받아쓰기가 아직 없으면(녹화 처리 중) 아무것도 받지 않고 종료 코드 3으로 끝난다.
 """
 import argparse, base64, json, sys, urllib.parse, urllib.request
+from datetime import datetime, timedelta
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]          # claude-skills
@@ -41,6 +43,11 @@ def meetings(tok, user, day):
     return d.get("meetings", [])
 
 
+def kst_hhmm(utc_iso):
+    t = datetime.fromisoformat(utc_iso.replace("Z", "+00:00")) + timedelta(hours=9)
+    return t.strftime("%H:%M")
+
+
 def download(tok, url, out, size):
     req = urllib.request.Request(url, headers={"Authorization": f"Bearer {tok}"})
     with urllib.request.urlopen(req, timeout=600) as r, open(out, "wb") as f:
@@ -57,6 +64,8 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("list"); p.add_argument("date")
     p = sub.add_parser("get"); p.add_argument("date"); p.add_argument("dir"); p.add_argument("--topic", default="상시")
+    p.add_argument("--at", nargs="+", default=["17:28", "17:29", "17:30", "17:31", "17:32"],
+                   help="그날 같은 제목 녹화가 여럿일 때 고를 시작 시각(한국 시각 HH:MM)")
     a = ap.parse_args()
     sys.stdout.reconfigure(encoding="utf-8")
     if not CONF.exists():
@@ -78,8 +87,11 @@ def main():
         return
 
     hits = [m for m in ms if a.topic in m["topic"]]
+    if len(hits) > 1:   # 같은 방을 저녁에 다시 열면 녹화가 여럿 — 정해진 회의(--at, 한국 시각)에 시작한 것만 고른다
+        hits = [m for m in hits if kst_hhmm(m["start_time"]) in a.at]
+        print(f"{a.date} {a.topic!r} 녹화 여럿 → 시작 {'/'.join(a.at)}(한국 시각)인 것 {len(hits)}개만 쓴다", file=sys.stderr)
     if len(hits) != 1:
-        sys.exit(f"{a.date} 제목에 {a.topic!r}이 든 녹화가 {len(hits)}개: {[m['topic'] for m in ms]}")
+        sys.exit(f"{a.date} 제목에 {a.topic!r}이 든 녹화가 {len(hits)}개: {[(m['topic'], m['start_time']) for m in ms]}")
     files = [f for f in hits[0]["recording_files"] if f.get("status") == "completed"]
     pick = {}
     for kind in ("MP4", "M4A", "TRANSCRIPT"):
