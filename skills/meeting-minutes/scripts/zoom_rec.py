@@ -93,6 +93,9 @@ def main():
     if len(hits) != 1:
         sys.exit(f"{a.date} 제목에 {a.topic!r}이 든 녹화가 {len(hits)}개: {[(m['topic'], m['start_time']) for m in ms]}")
     files = [f for f in hits[0]["recording_files"] if f.get("status") == "completed"]
+    if not files:   # 회의가 아직 진행 중이거나 녹화를 만드는 중 — 받아쓰기 대기와 같은 「아직」
+        print(f"{a.date} 완료된 녹화 파일이 아직 없음 — 회의 중이거나 녹화 처리 중", file=sys.stderr)
+        sys.exit(3)
     pick = {}
     for kind in ("MP4", "M4A", "TRANSCRIPT"):
         cand = [f for f in files if f["file_type"] == kind]
