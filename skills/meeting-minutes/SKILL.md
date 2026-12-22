@@ -31,10 +31,10 @@ STT는 제품명과 영어 용어를 비슷한 소리의 한국어로 받아 적
 
 대상은 Zoom 「Robot Framework(상시)」(17:30 시작) 녹화 하나이고, 아침 · 낮 회의는 다루지 않는다. Zoom · Google 문서 · 유튜브는 Claude 커넥터가 아니라 이 PC의 토큰(`<claude-skills>/.secrets/`)으로 스크립트가 직접 부르므로 어느 Claude 계정으로 돌려도 같다. 토큰을 처음 만들거나 다시 허용하는 법은 각 스크립트 머리말에 있다. 한 걸음이 실패하면 그 걸음 이름과 원인(예: 「Zoom 토큰 거절 401」)을 보고하고, 그 결과물이 있어야 하는 걸음만 멈춘다 — Studio 공유를 못 해도 전사 · 요약 · 쓰기는 한다.
 
-1. **녹화 받기** — `scripts/zoom_rec.py get <YYYY-MM-DD> D:/다운로드`가 `D:/다운로드/<날짜>_상시.mp4 · .m4a · .vtt`를 받는다(vtt는 Zoom 받아쓰기로, 발화자 이름의 출처다). 종료 코드 3은 녹화가 아직 처리 중이라는 뜻이니 기다렸다 다시 돌린다.
+1. **녹화 받기** — `scripts/zoom_rec.py get <YYYY-MM-DD> D:/다운로드`가 `D:/다운로드/<날짜>_상시.mp4 · .m4a · .vtt`를 받는다(vtt는 Zoom 받아쓰기로, 발화자 이름의 출처다). 그날 회의가 있었는지는 `zoom_rec.py list <날짜…>`의 마지막 「대상」 줄로 본다. 종료 코드 3은 아직 처리 중이니 기다렸다 다시 돌리고, 4는 처음부터 끝까지 무음이라 회의가 없던 날이니 올리지도 쓰지도 않는다.
 2. **올리기** — `scripts/youtube_upload.py <mp4> "<M월 D일 회의록 - 오후>"`(비공개 · 재생목록 「내부 회의록」)가 `https://youtu.be/<id>`를 낸다. 업로드는 이 스크립트로만 한다(크롬 확장은 10MB까지만 올린다). **올린 즉시** 머리줄부터 쓴다: 문서를 `gdocs.py read`로 읽고 `scripts/minutes_insert.py <문서.json> <YYYY-MM-DD> - <요청.json> --header "YYYY-MM-DD(요일) 회의록 -오후 <youtu.be 링크>"` → `gdocs.py update`. 전사 · 요약이 도는 수십 분 동안 다른 실행이 그날을 안 한 날로 보고 또 올리지 않게 하려는 것이다(2026-11-17 두 실행이 겹쳐 같은 영상이 둘 올라갔다). 머리줄이 이미 있으면 스크립트가 멈추니, 그때는 문서의 링크를 쓰고 방금 올린 영상은 중복으로 보고한다.
    uengine.org 공유는 API로 바꿀 수 없어 Claude in Chrome으로 한다: `studio.youtube.com/video/<id>/edit?authuser=1` → 공개 상태 → 비공개 공유 → 「모든 uengine.org 사용자의 시청 허용」 → 완료 → 저장, 다시 열어 「비공개 공유 대상: uengine.org의 모든 사용자」를 확인한다. 확장이 연결되지 않으면 「공유 미설정」으로 보고하고 넘어간다.
-3. **전사** — `<claude-skills>/.venv-stt/Scripts/python.exe -I -X utf8 scripts/transcribe.py <m4a> <출력.txt> --zoom <vtt> --glossary references/용어집.md`.
+3. **전사** — `<claude-skills>/.venv-stt/Scripts/python.exe -I -X utf8 scripts/transcribe.py <m4a> <출력.txt> --zoom <vtt> --glossary references/용어집.md`(받아쓰기 없이 받은 날은 `--zoom`을 뺀다).
 4. **요약** — 위 꼴대로 `{"sections":[{"time","title","bullets"}]}` JSON을 만든다.
 5. **쓰기** — 「2026 회의록」(`1h6dDQJeiGCuP1KAw1-aCMUjFjxxRV_30sq-n610YoLo`)을 `scripts/gdocs.py read <문서ID> <문서.json>`으로 읽고, `scripts/minutes_insert.py <문서.json> <YYYY-MM-DD> <요약.json> <요청.json>`(2에서 머리줄을 못 썼으면 `--header`도) → `scripts/gdocs.py update <문서ID> <요청.json>`. 읽은 판일 때만 쓰이고, 그날 아래에 이미 내용이 있으면 스크립트가 멈춘다. 끝나면 `gdocs.py head <문서ID>`로 그 날짜 아래 구간 수를 본다. 토큰이 없거나 철회됐으면 `gdocs.py auth`로 한 번 허용받는다.
 

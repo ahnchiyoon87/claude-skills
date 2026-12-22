@@ -1,13 +1,16 @@
-"""연구노트 한 날짜를 Google Docs 맨 위에 「기존 표와 같은 모양」으로 넣는 batchUpdate 요청을 만든다.
+"""연구노트 날짜들을 Google Docs의 제 날짜 자리에 「기존 표와 같은 모양」으로 넣는 batchUpdate 요청을 만든다.
 
 표 모양(칸 수 · 합친 칸 · 칸 너비 · 줄 높이)은 그 문서를 docx로 내보낸 파일의 첫 표에서 읽는다.
 글꼴 · 크기 · 테두리 · 들여쓰기는 2026 연구노트 양식(Arimo, 파란 실선 1.375pt)을 따른다.
 서명 칸은 비워 둔다(서명은 본인이 넣는다).
 
 사용:
-  python -X utf8 note_table.py <문서.docx> <작성자> <초안.json> <출력 폴더> [--per 4]
+  python -X utf8 note_table.py <문서.docx> <pages.json> <작성자> <초안.json…> --out <요청.json>
+  (문서.docx는 `gdocs.py docx`, pages.json은 `gdocs.py pages`의 출력)
 초안.json: [{"date":"2026-08-31","weekday":"월","sections":{"목표","수행내용"[],"세부기록","실험측정","문제해결","산출물"[],"참고근거"[],"익일계획"}}]
-출력: 날짜 순서(오래된 것 먼저)로 묶은 batch_NN.json({"requests":[…]}) — 차례대로 `gdocs.py update`로 보내면 최신 날짜가 맨 위에 온다.
+출력: {"revisionId", "requests"} 하나 — `gdocs.py update`로 한 번에 들어간다(전부 들어가거나 하나도 안 들어간다).
+날짜마다 그보다 오래된 첫 쪽 바로 위에 넣으므로 늦게 채운 날도 순서가 맞는다. 이미 있는 날짜면 멈추고,
+pages를 읽은 뒤 문서가 바뀌었으면 보낼 때 거절된다(위치가 달라졌으니 pages부터 다시).
 """
 import json, re, sys, zipfile, argparse
 from pathlib import Path
@@ -162,18 +165,38 @@ def build(form, author, e):
     return req
 
 
+def shift(o, d):
+    """build가 문서 맨 위(위치 1) 기준으로 낸 위치를 d만큼 옮긴다."""
+    if isinstance(o, dict):
+        return {k: v + d if k in ("index", "startIndex", "endIndex") else shift(v, d) for k, v in o.items()}
+    return [shift(x, d) for x in o] if isinstance(o, list) else o
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("docx"); ap.add_argument("author"); ap.add_argument("drafts", nargs="+")
-    ap.add_argument("--out", required=True); ap.add_argument("--per", type=int, default=4)
+    ap.add_argument("docx"); ap.add_argument("pages"); ap.add_argument("author"); ap.add_argument("drafts", nargs="+")
+    ap.add_argument("--out", required=True)
     a = ap.parse_args()
     form = read_form(a.docx)
+    doc = json.loads(Path(a.pages).read_text(encoding="utf-8"))
+    pages = [p for p in doc["pages"] if p["date"]]
     entries = sorted((e for f in a.drafts for e in json.loads(Path(f).read_text(encoding="utf-8"))), key=lambda e: e["date"])
-    out = Path(a.out); out.mkdir(parents=True, exist_ok=True)
-    for i in range(0, len(entries), a.per):
-        reqs = [r for e in entries[i:i + a.per] for r in build(form, a.author, e)]
-        (out / f"batch_{i // a.per + 1:02d}.json").write_text(json.dumps({"requests": reqs}, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
-        print(out / f"batch_{i // a.per + 1:02d}.json", [e["date"] for e in entries[i:i + a.per]], len(reqs))
+    dates = [e["date"] for e in entries]
+    dup = sorted({d for d in dates if dates.count(d) > 1 or any(p["date"] == d for p in pages)})
+    if dup:
+        sys.exit(f"이미 있거나 초안에 두 번 든 날짜: {dup} — 같은 날을 두 번 넣지 않는다")
+    reqs = []
+    for e in entries:   # 오래된 날짜(문서 아래쪽)부터 넣어야 아직 넣지 않은 위쪽 자리의 위치가 그대로다
+        below = next((p for p in pages if p["date"] < e["date"]), None)
+        if not below or below["gap"] is None:
+            sys.exit(f"{e['date']}: 넣을 자리를 찾지 못함 — 바로 아래에 올 쪽 {below}")
+        late = [p["date"] for p in pages if p["start"] > below["start"] and p["date"] > e["date"]]
+        if late:
+            sys.exit(f"{e['date']}: 문서의 날짜 순서가 어긋나 자리를 정할 수 없음 — {below['date']} 아래에 {late}")
+        reqs += shift(build(form, a.author, e), below["gap"] - 1)
+        print(f"{e['date']} → {below['date']} 쪽 바로 위")
+    Path(a.out).write_text(json.dumps({"revisionId": doc["revisionId"], "requests": reqs}, ensure_ascii=False), encoding="utf-8")
+    print(a.out, len(entries), "쪽", len(reqs), "요청")
 
 
 if __name__ == "__main__":

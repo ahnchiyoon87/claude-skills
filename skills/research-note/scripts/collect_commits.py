@@ -9,7 +9,7 @@ from pathlib import Path
 
 OUT, SINCE, UNTIL = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
 KST = datetime.timezone(datetime.timedelta(hours=9))
-LOCAL, LOCAL_REPO = "D:/work/study/hyd-iot-edu-system", "uengine-oss/hyd-iot-edu"
+LOCAL, LOCAL_REPO = "D:/work/피지컬_AI_사관학교", "uengine-oss/hyd-iot-edu"
 SYSTEM_REPOS = re.compile(r"/(ceco_demo|robo-[\w-]+|antlr-code-parser|process-gpt[\w-]*|uengine-erp|ontolog[\w-]*)$")
 SYSTEM_PATHS = re.compile(r"^(it/|ot/|dmz/|common/|compose[^/]*$|setup/|scripts/|workspace/개발/|\.env\.example$)")
 AUTHORS = [("안치윤", "author:ahnchiyoon87", r"ahnchiyoon|^Claude$"),
@@ -76,7 +76,8 @@ def local(bucket, author_re):
 
 for name, query, author_re in AUTHORS:
     bucket, skipped = collections.defaultdict(dict), collections.Counter()
-    for a, b in halves(SINCE, UNTIL):
+    # GitHub 검색의 날짜는 UTC로 읽힌다. 하루 앞부터 받아야 시작일 KST 00:00~09:00 커밋이 빠지지 않는다(끝에서 KST 날짜로 거른다)
+    for a, b in halves((datetime.date.fromisoformat(SINCE) - datetime.timedelta(days=1)).isoformat(), UNTIL):
         for it in gh_search(f"{query} committer-date:{a}..{b}"):
             repo = it["repository"]["full_name"]
             if repo == LOCAL_REPO:

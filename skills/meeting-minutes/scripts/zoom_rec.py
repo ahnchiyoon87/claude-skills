@@ -7,15 +7,23 @@
   {"account_id": "…", "client_id": "…", "client_secret": "…", "user": "녹화한 Zoom 사용자 이메일"}
 
 사용:
-  zoom_rec.py list <YYYY-MM-DD>                          그날 녹화 목록(제목 · 시작 · 파일 종류)
+  zoom_rec.py list <YYYY-MM-DD> [<YYYY-MM-DD> …]          날마다 녹화 목록(한국 시각 순)과, 마지막에 날마다 「대상」 한 줄
   zoom_rec.py get <YYYY-MM-DD> <저장 폴더> [--topic 상시]  제목에 --topic이 든 녹화 하나의
       mp4 · m4a · 받아쓰기(vtt)를 <날짜>_<topic>.mp4/.m4a/.vtt 로 받고 크기를 목록 값과 대조한다.
       같은 제목 녹화가 그날 여럿이면 --at(기본 17:30 전후, 한국 시각)에 시작한 것 하나만 고른다.
-      받아쓰기가 아직 없으면(녹화 처리 중) 아무것도 받지 않고 종료 코드 3으로 끝난다.
+  대상은 list와 get이 같은 함수(target)로 고른다. 「그날 회의가 없었다」는 list의 대상 줄로만 판단한다
+  (2026-12-11 실행이 목록을 tail로 잘라 첫 줄의 17:30 녹화를 못 보고 12-09 · 12-10을 「없음」으로 넘겼다).
+get의 종료 코드
+  0  받음. 녹화가 끝난 지 24시간이 넘도록 받아쓰기가 없으면 vtt 없이 받고 그렇다고 알린다(발화자 이름 없이 전사한다).
+  3  아직 — 회의 중이거나 녹화 · 받아쓰기를 만드는 중. 기다렸다 다시 돌린다.
+  4  말소리 없음 — 처음부터 끝까지 무음인 녹화. 회의가 없던 날이므로 올리지도 쓰지도 않는다(2026-12-11, 7분 무음).
 """
-import argparse, base64, json, sys, urllib.parse, urllib.request
-from datetime import datetime, timedelta
+import argparse, base64, json, re, subprocess, sys, urllib.parse, urllib.request
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # -I로 돌려도 옆 스크립트를 찾게
+from transcribe import find_ffmpeg
 
 ROOT = Path(__file__).resolve().parents[3]          # claude-skills
 CONF = ROOT / ".secrets" / "zoom_s2s.json"
@@ -48,6 +56,28 @@ def kst_hhmm(utc_iso):
     return t.strftime("%H:%M")
 
 
+def target(ms, topic, at):
+    """그날 쓸 녹화 하나. 없으면 None, 하나로 정하지 못하면 까닭을 담아 LookupError."""
+    hits = [m for m in ms if topic in m["topic"]]
+    if len(hits) > 1:   # 같은 방을 저녁에 다시 열면 녹화가 여럿 — 정해진 회의(at, 한국 시각)에 시작한 것만 고른다
+        regular = [m for m in hits if kst_hhmm(m["start_time"]) in at]
+        if len(regular) != 1:
+            raise LookupError(f"{topic!r} 녹화 {len(hits)}개({', '.join(sorted(kst_hhmm(m['start_time']) for m in hits))}) "
+                              f"가운데 {at[0]}~{at[-1]}에 시작한 것이 {len(regular)}개")
+        hits = regular
+    return hits[0] if hits else None
+
+
+def is_silent(audio):
+    """처음부터 끝까지 말소리가 없으면 True. 무음 녹화의 최대 음량은 -91dB, 실제 회의는 -10dB 안팎이다."""
+    err = subprocess.run([find_ffmpeg(), "-hide_banner", "-i", str(audio), "-af", "volumedetect", "-f", "null", "-"],
+                         capture_output=True).stderr.decode("utf-8", "replace")
+    m = re.search(r"max_volume: (-?[\d.]+) dB", err)
+    if not m:
+        sys.exit(f"{audio}: 음량을 재지 못함 — {err[-300:]}")
+    return float(m.group(1)) < -60
+
+
 def download(tok, url, out, size):
     req = urllib.request.Request(url, headers={"Authorization": f"Bearer {tok}"})
     with urllib.request.urlopen(req, timeout=600) as r, open(out, "wb") as f:
@@ -62,10 +92,12 @@ def download(tok, url, out, size):
 def main():
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
-    p = sub.add_parser("list"); p.add_argument("date")
-    p = sub.add_parser("get"); p.add_argument("date"); p.add_argument("dir"); p.add_argument("--topic", default="상시")
-    p.add_argument("--at", nargs="+", default=["17:28", "17:29", "17:30", "17:31", "17:32"],
-                   help="그날 같은 제목 녹화가 여럿일 때 고를 시작 시각(한국 시각 HH:MM)")
+    p = sub.add_parser("list"); p.add_argument("dates", nargs="+")
+    g = sub.add_parser("get"); g.add_argument("date"); g.add_argument("dir")
+    for q in (p, g):
+        q.add_argument("--topic", default="상시")
+        q.add_argument("--at", nargs="+", default=["17:28", "17:29", "17:30", "17:31", "17:32"],
+                       help="그날 같은 제목 녹화가 여럿일 때 고를 시작 시각(한국 시각 HH:MM)")
     a = ap.parse_args()
     sys.stdout.reconfigure(encoding="utf-8")
     if not CONF.exists():
@@ -77,38 +109,56 @@ def main():
     if bad:
         sys.exit(f"{CONF}: 값이 비었음 — {bad}")
     tok = token(conf)
-    ms = meetings(tok, conf["user"], a.date)
 
     if a.cmd == "list":
-        for m in ms:
-            print(m["start_time"], m["topic"], [f["file_type"] for f in m.get("recording_files", [])])
-        if not ms:
-            print(f"{a.date} 녹화 없음")
+        verdicts = []
+        for day in a.dates:
+            ms = sorted(meetings(tok, conf["user"], day), key=lambda m: m["start_time"])
+            for m in ms:
+                print(day, kst_hhmm(m["start_time"]), f"{m.get('duration')}분", m["topic"], [f["file_type"] for f in m.get("recording_files", [])])
+            try:
+                t = target(ms, a.topic, a.at)
+            except LookupError as e:
+                verdicts.append(f"대상 {day}: 정하지 못함 — {e}")
+                continue
+            verdicts.append(f"대상 {day}: " + (f"{kst_hhmm(t['start_time'])} 시작 {t.get('duration')}분" if t else f"{a.topic!r} 녹화 없음(그날 녹화 {len(ms)}개)"))
+        print("\n".join(verdicts))
         return
 
-    hits = [m for m in ms if a.topic in m["topic"]]
-    if len(hits) > 1:   # 같은 방을 저녁에 다시 열면 녹화가 여럿 — 정해진 회의(--at, 한국 시각)에 시작한 것만 고른다
-        hits = [m for m in hits if kst_hhmm(m["start_time"]) in a.at]
-        print(f"{a.date} {a.topic!r} 녹화 여럿 → 시작 {'/'.join(a.at)}(한국 시각)인 것 {len(hits)}개만 쓴다", file=sys.stderr)
-    if len(hits) != 1:
-        sys.exit(f"{a.date} 제목에 {a.topic!r}이 든 녹화가 {len(hits)}개: {[(m['topic'], m['start_time']) for m in ms]}")
-    files = [f for f in hits[0]["recording_files"] if f.get("status") == "completed"]
-    if not files:   # 회의가 아직 진행 중이거나 녹화를 만드는 중 — 받아쓰기 대기와 같은 「아직」
+    try:
+        m = target(meetings(tok, conf["user"], a.date), a.topic, a.at)
+    except LookupError as e:
+        sys.exit(f"{a.date} {e}")
+    if not m:
+        sys.exit(f"{a.date} 제목에 {a.topic!r}이 든 녹화가 없음")
+    files = [f for f in m["recording_files"] if f.get("status") == "completed"]
+    if not files:
         print(f"{a.date} 완료된 녹화 파일이 아직 없음 — 회의 중이거나 녹화 처리 중", file=sys.stderr)
         sys.exit(3)
-    pick = {}
-    for kind in ("MP4", "M4A", "TRANSCRIPT"):
+    out = Path(a.dir); out.mkdir(parents=True, exist_ok=True)
+
+    def fetch(kind, ext):
         cand = [f for f in files if f["file_type"] == kind]
-        if kind == "TRANSCRIPT" and not cand:
-            print(f"{a.date} 받아쓰기(TRANSCRIPT)가 아직 없음 — 녹화 처리 중", file=sys.stderr)
-            sys.exit(3)
         if not cand:
             sys.exit(f"{a.date} {kind} 파일 없음: {[f['file_type'] for f in files]}")
-        pick[kind] = max(cand, key=lambda f: f.get("file_size", 0))   # 화면 · 발표자 보기 여럿이면 가장 큰 것
-    out = Path(a.dir); out.mkdir(parents=True, exist_ok=True)
-    for kind, ext in (("MP4", "mp4"), ("M4A", "m4a"), ("TRANSCRIPT", "vtt")):
-        f = pick[kind]
-        download(tok, f["download_url"], out / f"{a.date}_{a.topic}.{ext}", f.get("file_size"))
+        f = max(cand, key=lambda f: f.get("file_size", 0))   # 화면 · 발표자 보기 여럿이면 가장 큰 것
+        path = out / f"{a.date}_{a.topic}.{ext}"
+        download(tok, f["download_url"], path, f.get("file_size"))
+        return path
+
+    audio = fetch("M4A", "m4a")
+    if is_silent(audio):
+        print(f"{a.date} 말소리 없음 — {kst_hhmm(m['start_time'])} 녹화 {m.get('duration')}분이 모두 무음", file=sys.stderr)
+        sys.exit(4)
+    if any(f["file_type"] == "TRANSCRIPT" for f in files):
+        fetch("TRANSCRIPT", "vtt")
+    else:
+        ended = max(datetime.fromisoformat(f["recording_end"].replace("Z", "+00:00")) for f in files)
+        if datetime.now(timezone.utc) - ended < timedelta(hours=24):
+            print(f"{a.date} 받아쓰기(TRANSCRIPT)가 아직 없음 — 녹화 처리 중", file=sys.stderr)
+            sys.exit(3)
+        print(f"{a.date} 받아쓰기 없음(끝난 지 24시간 넘음) — vtt 없이 받는다. 발화자 이름 없이 전사한다", file=sys.stderr)
+    fetch("MP4", "mp4")
 
 
 if __name__ == "__main__":
