@@ -9,7 +9,7 @@
 종료 코드: 오류 0개면 0, 있으면 1. 경고만 있으면 0.
 
 사용: python scripts/check_skills.py <skills 폴더> [<skills 폴더> ...] [--allow 단어 ...]
-예:   python scripts/check_skills.py skills D:/work/study/.claude/skills D:/work/robo/.claude/skills
+예:   python scripts/check_skills.py skills D:/work/피지컬_AI_사관학교/.claude/skills
 """
 from __future__ import annotations
 
